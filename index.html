@@ -74,6 +74,7 @@
   h2 { font-size: 1.1rem; margin: 0; }
   .text-btn { background: none; border: 0; min-height: 44px; padding: 0 8px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .text-btn:disabled { opacity: .45; cursor: default; }
+  #clock-status { margin-bottom: 12px; }
   .hint { color: var(--muted); font-size: .88rem; margin: 0; }
 
   #activities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
@@ -137,6 +138,7 @@
 </header>
 
 <main>
+  <p class="hint" id="clock-status"></p>
   <div class="fields">
     <label>Route<select id="route"><option>Through Fence</option><option>Under Fence</option><option>Other</option></select></label>
     <label>Position<select id="pos"><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option>P5</option></select></label>
@@ -221,6 +223,11 @@ const $ = id => document.getElementById(id);
 
 let state = load();
 const GH_KEY = 'fencelog-github';
+const CLOCK_KEY = 'fencelog-clock';
+let clockOffset = null;   // online time minus phone time in ms; null until checked
+let clockSyncing = false;
+let nextSync = 0;
+let clockBase = Date.now() - performance.now();
 let gh = loadGitHub();  // kept apart from the recordings, so the key never ends up in an export
 let backingUp = false;
 let backupNote = null;
@@ -263,6 +270,83 @@ function save() {
   catch (e) { warn('Could not save on this device. Export your CSV now so nothing is lost.'); }
 }
 
+// The phone's clock can be minutes off, so times come from it plus the measured correction.
+const now = () => Date.now() + (clockOffset || 0);
+
+// Web servers stamp replies with the time in whole seconds. Each reply limits what the correction can be,
+// and asking again right around the next full second narrows it to well under 0.1 s.
+async function measureOffset() {
+  let low = -Infinity, high = Infinity, trip = 100;
+  for (let i = 0; i < 12 && high - low > 60; i++) {
+    if (i > 1) {
+      const atServer = Date.now() + (low + high) / 2 + trip / 2;
+      await new Promise(done => setTimeout(done, 1000 - ((atServer % 1000) + 1000) % 1000));
+    }
+    const sent = Date.now();
+    const res = await fetch('sw.js', { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const got = Date.now();
+    const stamp = Date.parse(res.headers.get('date'));
+    if (!res.ok || !stamp) throw new Error('No time in the reply');
+    trip = got - sent;
+    low = Math.max(low, stamp - got);
+    high = Math.min(high, stamp + 1000 - sent);
+    if (low > high) throw new Error('The clock changed while checking');
+  }
+  if (high - low > 400) throw new Error('The connection is too slow to check the time');
+  return { offset: Math.round((low + high) / 2), width: high - low };
+}
+
+async function syncClock() {
+  if (clockSyncing) return;
+  clockSyncing = true;
+  nextSync = performance.now() + 30000;
+  try {
+    const m = await measureOffset();
+    // Changing the time during guided trials would disturb the beeps, so that waits.
+    if (!plan) { applyOffset(m); nextSync = performance.now() + 600000; }
+  } catch (e) { /* Offline or unclear: tried again in 30 seconds. */ }
+  finally { clockSyncing = false; renderClock(); }
+}
+
+function applyOffset({ offset, width }) {
+  const first = clockOffset === null;
+  if (!first && Math.abs(offset - clockOffset) <= width) return;
+  clockOffset = offset;
+  let last = null;
+  try { last = JSON.parse(localStorage.getItem(CLOCK_KEY)); localStorage.setItem(CLOCK_KEY, JSON.stringify(offset)); }
+  catch (e) { /* Only used to judge offline recordings. */ }
+  if (first) {
+    if (!state.rows.length && !state.active) state.session = now();
+    // Recordings made before this check used the phone's clock. Shift them too, unless that clock was changed since.
+    if (typeof last !== 'number' || Math.abs(last - offset) < 5000) {
+      for (const s of [state, ...state.past]) {
+        for (const x of s.rows) {
+          if (x.clock !== 'phone') continue;
+          x.start += offset;
+          if (x.end != null) x.end += offset;
+          x.clock = 'corrected';
+          s.unsaved = s.unbacked = true;
+        }
+      }
+      if (state.active && state.active.clock === 'phone') {
+        state.active.start += offset;
+        state.active.clock = 'corrected';
+      }
+    }
+  }
+  save(); render();
+}
+
+function renderClock() {
+  let text = 'Using the phone clock until the online time can be checked. New recordings are corrected then.';
+  if (clockOffset !== null) {
+    const sec = Math.round(Math.abs(clockOffset) / 1000);
+    text = sec < 1 ? 'Online time. This phone\'s clock is right.'
+      : `Online time. This phone's clock is ${sec >= 60 ? `${Math.floor(sec / 60)} min ` : ''}${sec % 60} s ${clockOffset < 0 ? 'fast' : 'slow'}, and that is corrected.`;
+  }
+  $('clock-status').textContent = text;
+}
+
 const pad = n => String(n).padStart(2, '0');
 // Minutes keep counting past 59, so 75 minutes reads 75:00.
 function mmss(ms) {
@@ -291,7 +375,7 @@ function change(label, t, status = 'complete') {
   }
   const v = state.values;
   state.active = label
-    ? { label, start: t, route: v.route, pos: v.pos, person: v.person, source: plan ? 'cue' : 'tap', rep: plan ? plan.i : '' }
+    ? { label, start: t, route: v.route, pos: v.pos, person: v.person, source: plan ? 'cue' : 'tap', rep: plan ? plan.i : '', clock: clockOffset === null ? 'phone' : 'online' }
     : null;
   save(); render(); keepAwake();
 }
@@ -304,13 +388,13 @@ function beep(hz) {
 }
 
 function schedule(ms) {
-  plan.next = Date.now() + ms;
+  plan.next = now() + ms;
   pending = setTimeout(step, ms);
 }
 
 function step() {
   if (!plan) return;
-  const t = Date.now();
+  const t = now();
   if (Math.abs(t - plan.next) > 500 || audio.state !== 'running') {
     halt();
     warn('The beeps were interrupted, so the sequence was cancelled. Check the last trial.');
@@ -333,7 +417,7 @@ function step() {
 async function choose(label) {
   if (plan || starting || (state.active && state.active.label === label)) return;
   warn('');
-  if (!state.guide) { change(label, Date.now()); return; }
+  if (!state.guide) { change(label, now()); return; }
   if (state.active) return;
   if (['work', 'rest', 'reps'].some(i => !$(i).value || !$(i).checkValidity())) {
     warn('Use whole seconds from 1 to 600, and 1 to 100 reps.'); return;
@@ -354,7 +438,7 @@ function halt() {
   clearTimeout(pending);
   const wasGuided = !!plan;
   plan = null;
-  change(null, Date.now(), wasGuided ? 'cancelled' : 'complete');
+  change(null, now(), wasGuided ? 'cancelled' : 'complete');
 }
 
 async function keepAwake() {
@@ -372,8 +456,12 @@ async function keepAwake() {
 }
 
 function tick() {
-  const t = Date.now();
-  $('now').textContent = kiel(t).slice(11, 19) + ' Kiel time';
+  const t = now();
+  $('now').textContent = kiel(t).slice(11, 19) + (clockOffset === null ? ' phone clock' : ' Kiel time');
+  // After sleep or a clock change the two clocks drift apart, so check again.
+  const base = Date.now() - performance.now();
+  if (Math.abs(base - clockBase) > 250) { clockBase = base; nextSync = 0; }
+  if (performance.now() >= nextSync && !plan && !document.hidden) syncClock();
   // Guided trials count down to the next beep; manual recording counts up.
   $('clock').textContent = plan ? mmss(Math.ceil((plan.next - t) / 1000) * 1000)
     : mmss(state.active ? t - state.active.start : 0);
@@ -444,7 +532,7 @@ function render() {
   $('records').replaceChildren(...(showAll ? list : list.slice(0, SHOWN)).map(r => {
     const li = el('li'), info = el('div');
     info.append(el('div', 'r-name', r.label + (r.rep ? ` (rep ${r.rep})` : '')),
-      el('div', 'r-info', `${kiel(r.start).slice(11)}, ${r.pos}, ${r.person}`));
+      el('div', 'r-info', `${kiel(r.start).slice(11)}, ${r.pos}, ${r.person}${r.clock && r.clock !== 'phone' ? '' : ', phone clock'}`));
     if (r.status !== 'complete') {
       info.append(el('div', 'r-bad', { cancelled: 'Cancelled', interrupted: 'Interrupted, end time unknown', clock_error: 'Phone clock changed' }[r.status]));
     }
@@ -547,12 +635,12 @@ function csvCell(x) {
 
 // Times are Kiel local time. Durations come from the exact clock, so they stay right when summer time changes.
 function buildCsv(s = state) {
-  const head = 'session_id,time_start,time_end,duration_s,label,route,position,person_id,source,rep,status';
+  const head = 'session_id,time_start,time_end,duration_s,label,route,position,person_id,source,rep,status,time_source';
   const sessionId = kiel(s.session).slice(0, 19).replace(/[-:]/g, '').replace(' ', '_');
   return [head, ...s.rows.map(r => [
     sessionId, kiel(r.start), r.end == null ? '' : kiel(r.end),
     r.end == null ? '' : ((r.end - r.start) / 1000).toFixed(3),
-    r.label, r.route, r.pos, r.person, r.source, r.rep, r.status
+    r.label, r.route, r.pos, r.person, r.source, r.rep, r.status, r.clock || 'phone'
   ].map(csvCell).join(','))].join('\r\n') + '\r\n';
 }
 
@@ -626,8 +714,8 @@ async function uploadSession(g, id) {
     await github(g, path, { method: 'PUT', body: JSON.stringify(body) });
   }
   // Recordings made while this was uploading still need the next backup.
-  const now = findSession(id);
-  if (now && '\ufeff' + buildCsv(now) === csv) { now.unbacked = false; save(); }
+  const current = findSession(id);
+  if (current && '\ufeff' + buildCsv(current) === csv) { current.unbacked = false; save(); }
 }
 
 async function backUp() {
@@ -705,7 +793,7 @@ $('restore').onclick = () => {
 $('fresh').onclick = () => {
   const old = state.session;
   keepCurrent();
-  Object.assign(state, { session: Date.now(), rows: [], unsaved: false, unbacked: false });
+  Object.assign(state, { session: now(), rows: [], unsaved: false, unbacked: false });
   showAll = false;
   warn(''); save(); render();
   toast('Session saved under Past sessions.', () => openPast(old));
@@ -744,8 +832,10 @@ document.addEventListener('visibilitychange', () => {
     halt();
     warn('The guided sequence was cancelled because you left the page.');
   }
+  nextSync = 0;
   tick(); keepAwake();
 });
+window.addEventListener('online', () => { nextSync = 0; });
 window.addEventListener('storage', e => { if (e.key === KEY && !plan) { state = load(); render(); keepAwake(); } });
 
 // A tapped activity keeps running through a reload. A guided one cannot, because its beeps stopped.
@@ -759,6 +849,7 @@ if (state.active && state.active.source === 'cue') {
 
 setInterval(tick, 100);
 render();
+renderClock();
 keepAwake();
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
