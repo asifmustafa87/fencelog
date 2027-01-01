@@ -111,7 +111,7 @@
 <body>
 <header class="timer" id="timer">
   <div class="timer-inner">
-    <div class="topline"><span>FenceLog</span><span id="utc"></span></div>
+    <div class="topline"><span>FenceLog</span><span id="now"></span></div>
     <div class="timer-row">
       <div>
         <div id="current" aria-live="polite"></div>
@@ -125,7 +125,7 @@
 
 <main>
   <div class="fields">
-    <label>Route<select id="route"><option>Through · 81 m</option><option>Under · 97 m</option><option>Other</option></select></label>
+    <label>Route<select id="route"><option>Through Fence</option><option>Under Fence</option><option>Other</option></select></label>
     <label>Position<select id="pos"><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option>P5</option></select></label>
     <label>Person<input id="person" maxlength="24" autocomplete="off"></label>
   </div>
@@ -179,7 +179,8 @@ const LEAD_IN = 5000;
 const SHOWN = 30;
 const BUILT_IN = ['Background', 'Transition', 'Light shake', 'Firm shake', 'Push', 'Pull', 'Tapping',
   'Downward press', 'Sleeve brush', 'Walking', 'Approach', 'Vegetation'];
-const DEFAULT_VALUES = { route: 'Through · 81 m', pos: 'P1', person: 'S1', work: '7', rest: '12', reps: '6' };
+const DEFAULT_VALUES = { route: 'Through Fence', pos: 'P1', person: 'S1', work: '7', rest: '12', reps: '6' };
+const OLD_ROUTES = { 'Through · 81 m': 'Through Fence', 'Under · 97 m': 'Under Fence' };
 const FIELDS = Object.keys(DEFAULT_VALUES);
 const $ = id => document.getElementById(id);
 
@@ -199,7 +200,12 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && Array.isArray(s.rows) && Array.isArray(s.activities)) {
-      return { ...fresh, ...s, values: { ...DEFAULT_VALUES, ...s.values } };
+      const merged = { ...fresh, ...s, values: { ...DEFAULT_VALUES, ...s.values } };
+      // Recordings made before the routes were renamed get the new names, so rep counts still match.
+      for (const x of [merged.values, merged.active, ...merged.rows]) {
+        if (x && Object.hasOwn(OLD_ROUTES, x.route)) x.route = OLD_ROUTES[x.route];
+      }
+      return merged;
     }
   } catch (e) { console.error('Could not read saved data', e); }
   return fresh;
@@ -219,6 +225,16 @@ function mmss(ms) {
   return pad(Math.floor(s / 60)) + ':' + pad(s % 60);
 }
 const iso = ms => new Date(ms).toISOString();
+// Kiel time whatever the phone's own time zone is; summer time is handled automatically.
+const kielFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Berlin', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit'
+});
+function kiel(ms) {
+  const p = {};
+  for (const { type, value } of kielFormat.formatToParts(ms)) p[type] = value;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}.${iso(ms).slice(20, 23)}`;
+}
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 // Closes the running interval and opens the next at the same instant, so labels have no gap.
@@ -312,7 +328,7 @@ async function keepAwake() {
 
 function tick() {
   const t = Date.now();
-  $('utc').textContent = iso(t).slice(11, 19) + ' UTC';
+  $('now').textContent = kiel(t).slice(11, 19) + ' Kiel time';
   // Guided trials count down to the next beep; manual recording counts up.
   $('clock').textContent = plan ? mmss(Math.ceil((plan.next - t) / 1000) * 1000)
     : mmss(state.active ? t - state.active.start : 0);
@@ -373,7 +389,7 @@ function render() {
 
   const n = rows.length;
   $('count').textContent = n ? `(${n})` : '';
-  $('session').textContent = `Session started ${iso(state.session).slice(0, 16).replace('T', ' ')} UTC`;
+  $('session').textContent = `Session started ${kiel(state.session).slice(0, 16)}, Kiel time`;
   $('empty').hidden = n > 0;
   $('export').disabled = !n || !!plan;
   $('fresh').disabled = !n || busy;
@@ -383,7 +399,7 @@ function render() {
   $('records').replaceChildren(...(showAll ? list : list.slice(0, SHOWN)).map(r => {
     const li = el('li'), info = el('div');
     info.append(el('div', 'r-name', r.label + (r.rep ? ` (rep ${r.rep})` : '')),
-      el('div', 'r-info', `${iso(r.start).slice(11, 19)} UTC, ${r.pos}, ${r.person}`));
+      el('div', 'r-info', `${kiel(r.start).slice(11, 19)}, ${r.pos}, ${r.person}`));
     if (r.status !== 'complete') {
       info.append(el('div', 'r-bad', { cancelled: 'Cancelled', interrupted: 'Interrupted, end time unknown', clock_error: 'Phone clock changed' }[r.status]));
     }
@@ -433,16 +449,17 @@ function csvCell(x) {
 }
 
 function buildCsv() {
-  const head = 'session,route,position,person,activity,source,rep,start_utc,end_utc,start_unix_ms,end_unix_ms,duration_s,status';
+  const head = 'session,route,position,person,activity,source,rep,start_utc,end_utc,start_unix_ms,end_unix_ms,duration_s,status,start_kiel,end_kiel';
   return [head, ...state.rows.map(r => [
     state.session, r.route, r.pos, r.person, r.label, r.source, r.rep,
     iso(r.start), r.end == null ? '' : iso(r.end), r.start, r.end,
-    r.end == null ? '' : Number(((r.end - r.start) / 1000).toFixed(3)), r.status
+    r.end == null ? '' : Number(((r.end - r.start) / 1000).toFixed(3)), r.status,
+    kiel(r.start), r.end == null ? '' : kiel(r.end)
   ].map(csvCell).join(','))].join('\r\n') + '\r\n';
 }
 
 async function exportCsv() {
-  const name = `FenceLog_${iso(state.session).slice(0, 19).replace(/:/g, '-')}_${state.rows.length}.csv`;
+  const name = `FenceLog_${kiel(state.session).slice(0, 19).replace(' ', '_').replace(/:/g, '-')}_${state.rows.length}.csv`;
   // The BOM makes Excel read non-English names correctly.
   const file = new File(['\ufeff' + buildCsv()], name, { type: 'text/csv' });
   if (/iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
