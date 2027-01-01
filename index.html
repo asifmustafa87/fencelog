@@ -411,7 +411,7 @@ function render() {
   $('records').replaceChildren(...(showAll ? list : list.slice(0, SHOWN)).map(r => {
     const li = el('li'), info = el('div');
     info.append(el('div', 'r-name', r.label + (r.rep ? ` (rep ${r.rep})` : '')),
-      el('div', 'r-info', `${kiel(r.start).slice(11, 19)}, ${r.pos}, ${r.person}`));
+      el('div', 'r-info', `${kiel(r.start).slice(11)}, ${r.pos}, ${r.person}`));
     if (r.status !== 'complete') {
       info.append(el('div', 'r-bad', { cancelled: 'Cancelled', interrupted: 'Interrupted, end time unknown', clock_error: 'Phone clock changed' }[r.status]));
     }
@@ -506,17 +506,18 @@ function renderPast(busy) {
 function csvCell(x) {
   let s = String(x ?? '');
   // Stops a spreadsheet from running typed text as a formula.
-  if (typeof x === 'string' && /^\s*[=+@-]/.test(s)) s = "'" + s;
-  return '"' + s.replace(/"/g, '""') + '"';
+  if (typeof x === 'string' && /^\s*[=+@-]/.test(s) && isNaN(s)) s = "'" + s;
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 
+// Times are Kiel local time. Durations come from the exact clock, so they stay right when summer time changes.
 function buildCsv(s = state) {
-  const head = 'session,route,position,person,activity,source,rep,start_utc,end_utc,start_unix_ms,end_unix_ms,duration_s,status,start_kiel,end_kiel';
+  const head = 'session_id,time_start,time_end,duration_s,label,route,position,person_id,source,rep,status';
+  const sessionId = kiel(s.session).slice(0, 19).replace(/[-:]/g, '').replace(' ', '_');
   return [head, ...s.rows.map(r => [
-    s.session, r.route, r.pos, r.person, r.label, r.source, r.rep,
-    iso(r.start), r.end == null ? '' : iso(r.end), r.start, r.end,
-    r.end == null ? '' : Number(((r.end - r.start) / 1000).toFixed(3)), r.status,
-    kiel(r.start), r.end == null ? '' : kiel(r.end)
+    sessionId, kiel(r.start), r.end == null ? '' : kiel(r.end),
+    r.end == null ? '' : ((r.end - r.start) / 1000).toFixed(3),
+    r.label, r.route, r.pos, r.person, r.source, r.rep, r.status
   ].map(csvCell).join(','))].join('\r\n') + '\r\n';
 }
 
