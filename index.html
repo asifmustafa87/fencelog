@@ -74,7 +74,6 @@
   h2 { font-size: 1.1rem; margin: 0; }
   .text-btn { background: none; border: 0; min-height: 44px; padding: 0 8px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
   .text-btn:disabled { opacity: .45; cursor: default; }
-  #clock-status { margin-bottom: 12px; }
   .hint { color: var(--muted); font-size: .88rem; margin: 0; }
 
   #activities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
@@ -138,7 +137,6 @@
 </header>
 
 <main>
-  <p class="hint" id="clock-status"></p>
   <div class="fields">
     <label>Route<select id="route"><option>Through Fence</option><option>Under Fence</option><option>Other</option></select></label>
     <label>Position<select id="pos"><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option>P5</option></select></label>
@@ -305,7 +303,7 @@ async function syncClock() {
     // Changing the time during guided trials would disturb the beeps, so that waits.
     if (!plan) { applyOffset(m); nextSync = performance.now() + 600000; }
   } catch (e) { /* Offline or unclear: tried again in 30 seconds. */ }
-  finally { clockSyncing = false; renderClock(); }
+  finally { clockSyncing = false; }
 }
 
 function applyOffset({ offset, width }) {
@@ -335,16 +333,6 @@ function applyOffset({ offset, width }) {
     }
   }
   save(); render();
-}
-
-function renderClock() {
-  let text = 'Using the phone clock until the online time can be checked. New recordings are corrected then.';
-  if (clockOffset !== null) {
-    const sec = Math.round(Math.abs(clockOffset) / 1000);
-    text = sec < 1 ? 'Online time. This phone\'s clock is right.'
-      : `Online time. This phone's clock is ${sec >= 60 ? `${Math.floor(sec / 60)} min ` : ''}${sec % 60} s ${clockOffset < 0 ? 'fast' : 'slow'}, and that is corrected.`;
-  }
-  $('clock-status').textContent = text;
 }
 
 const pad = n => String(n).padStart(2, '0');
@@ -849,7 +837,6 @@ if (state.active && state.active.source === 'cue') {
 
 setInterval(tick, 100);
 render();
-renderClock();
 keepAwake();
 
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
