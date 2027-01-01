@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FenceLog</title>
+<meta name="description" content="Record labeled fence-test activities and export them as CSV.">
+<meta name="theme-color" content="#16302b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f5f2; --card: #ffffff; --ink: #17211e; --muted: #5a6863;
+    --line: #d5dcd7; --panel: #16302b; --panel-ink: #f2f7f4; --panel-muted: #a9c0b8;
+    --accent: #ffc94d; --accent-ink: #2a2000; --danger: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1513; --card: #18211e; --ink: #e8efeb; --muted: #9dada6;
+      --line: #2d3a35; --panel: #1b3932; --danger: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; touch-action: manipulation; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  .timer {
+    position: sticky; top: 0; z-index: 2; background: var(--panel); color: var(--panel-ink);
+    padding: calc(12px + env(safe-area-inset-top)) 16px 14px;
+  }
+  .timer-inner, main { max-width: 620px; margin: 0 auto; }
+  .topline { display: flex; justify-content: space-between; gap: 12px; color: var(--panel-muted); font-size: .88rem; font-variant-numeric: tabular-nums; }
+  .timer-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 16px; margin-top: 6px; }
+  #current { font-weight: 600; overflow-wrap: anywhere; color: var(--panel-muted); }
+  .recording #current { color: var(--accent); }
+  #clock {
+    font-size: clamp(3.2rem, 17vw, 5rem); line-height: 1.05; font-weight: 300;
+    font-variant-numeric: tabular-nums; letter-spacing: -.03em;
+  }
+  #detail { min-height: 1.45em; color: var(--panel-muted); font-size: .88rem; }
+  #stop {
+    width: 84px; height: 84px; border-radius: 50%; border: 0; font-weight: 700;
+    background: var(--accent); color: var(--accent-ink);
+  }
+  #stop:disabled { background: transparent; color: var(--panel-muted); border: 2px solid currentColor; opacity: .55; cursor: default; }
+
+  main { padding: 14px 16px calc(96px + env(safe-area-inset-bottom)); }
+  .fields { display: grid; grid-template-columns: 2.1fr 1fr 1fr; gap: 8px; }
+  label { font-size: .88rem; font-weight: 600; min-width: 0; }
+  label input:not([type=checkbox]), select {
+    display: block; width: 100%; height: 48px; margin-top: 4px; padding: 0 10px; font-size: 1rem; font-weight: 400;
+    background: var(--card); border: 1px solid var(--muted); border-radius: 12px;
+  }
+  input:disabled, select:disabled { opacity: .55; }
+  .guide { margin: 14px 0 6px; padding: 4px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .switch { display: flex; align-items: center; gap: 12px; min-height: 48px; font-size: 1rem; }
+  .switch input { width: 22px; height: 22px; accent-color: var(--accent); }
+  .guide .fields { grid-template-columns: repeat(3, 1fr); }
+  .guide p { color: var(--muted); font-size: .88rem; margin: 10px 0; }
+  #message { margin: 10px 2px; color: var(--danger); font-size: .95rem; font-weight: 600; }
+  #message:empty { display: none; }
+
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: 8px; }
+  h2 { font-size: 1.1rem; margin: 0; }
+  .text-btn { background: none; border: 0; min-height: 44px; padding: 0 8px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+  .text-btn:disabled { opacity: .45; cursor: default; }
+  .hint { color: var(--muted); font-size: .88rem; margin: 0; }
+
+  #activities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 8px 0 12px; }
+  .activity {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    min-height: 60px; padding: 8px 14px; text-align: left; font-weight: 600; overflow-wrap: anywhere;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  }
+  .activity span:last-child { font-weight: 400; font-variant-numeric: tabular-nums; flex: none; }
+  .activity[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .activity.removing { border-color: var(--danger); color: var(--danger); }
+  .activity:disabled:not([aria-pressed="true"]) { opacity: .5; cursor: default; }
+
+  form { display: flex; gap: 8px; }
+  #new-name { flex: 1; min-width: 0; height: 48px; padding: 0 14px; background: var(--card); border: 1px solid var(--muted); border-radius: 12px; }
+  .btn { min-height: 48px; padding: 0 18px; border-radius: 12px; border: 1px solid var(--muted); background: var(--card); font-weight: 600; }
+  .primary { background: var(--panel); color: var(--panel-ink); border-color: var(--panel); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0 10px; }
+
+  #records { list-style: none; margin: 4px 0 0; padding: 0; }
+  #records li { display: grid; grid-template-columns: 1fr auto 44px; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .r-name { font-weight: 600; overflow-wrap: anywhere; }
+  .r-info { color: var(--muted); font-size: .88rem; }
+  .r-bad { color: var(--danger); font-size: .88rem; font-weight: 600; }
+  .r-dur { font-variant-numeric: tabular-nums; font-size: 1.1rem; }
+  .x { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); font-size: 1.5rem; line-height: 1; }
+
+  #toast {
+    position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 3;
+    max-width: 588px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: var(--ink); color: var(--bg); padding: 6px 8px 6px 16px; border-radius: 12px; min-height: 52px;
+  }
+</style>
+</head>
+<body>
+<header class="timer" id="timer">
+  <div class="timer-inner">
+    <div class="topline"><span>FenceLog</span><span id="utc"></span></div>
+    <div class="timer-row">
+      <div>
+        <div id="current" aria-live="polite"></div>
+        <div id="clock" role="timer">00:00</div>
+        <div id="detail"></div>
+      </div>
+      <button id="stop" type="button" disabled>Stop</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="fields">
+    <label>Route<select id="route"><option>Through · 81 m</option><option>Under · 97 m</option><option>Other</option></select></label>
+    <label>Position<select id="pos"><option>P1</option><option>P2</option><option>P3</option><option>P4</option><option>P5</option></select></label>
+    <label>Person<input id="person" maxlength="24" autocomplete="off"></label>
+  </div>
+
+  <div class="guide">
+    <label class="switch"><input id="guide" type="checkbox"> Guided trials with beeps</label>
+    <div id="guide-settings" hidden>
+      <div class="fields">
+        <label>Action (s)<input id="work" type="number" inputmode="numeric" min="1" max="600" step="1"></label>
+        <label>Rest (s)<input id="rest" type="number" inputmode="numeric" min="1" max="600" step="1"></label>
+        <label>Reps<input id="reps" type="number" inputmode="numeric" min="1" max="100" step="1"></label>
+      </div>
+      <p>Turn the sound up and keep this page open. Tap an activity: after 5 seconds, a high beep means act and a low beep means rest. Times are when the beep sounded, not when the person moved.</p>
+    </div>
+  </div>
+
+  <p id="message" role="alert"></p>
+
+  <div class="head">
+    <h2>Activities</h2>
+    <button class="text-btn" id="edit" type="button" aria-pressed="false">Delete activities</button>
+  </div>
+  <p class="hint" id="hint"></p>
+  <div id="activities"></div>
+  <form id="add">
+    <input id="new-name" maxlength="60" placeholder="New activity name" aria-label="New activity name" autocomplete="off" enterkeyhint="done">
+    <button class="btn" id="add-btn" type="submit">Add</button>
+  </form>
+  <button class="text-btn" id="restore" type="button" hidden>Restore built-in activities</button>
+
+  <div class="head"><h2>Recordings <span id="count"></span></h2></div>
+  <p class="hint" id="session"></p>
+  <div class="actions">
+    <button class="btn primary" id="export" type="button">Export CSV</button>
+    <button class="btn" id="fresh" type="button">New session</button>
+  </div>
+  <p class="hint" id="empty">Nothing recorded yet. Stopped activities appear here.</p>
+  <ul id="records"></ul>
+  <button class="text-btn" id="more" type="button" hidden></button>
+</main>
+
+<div id="toast" role="status" hidden>
+  <span id="toast-text"></span>
+  <button class="text-btn" id="undo" type="button">Undo</button>
+</div>
+
+<script>
+'use strict';
+const KEY = 'fencelog-v2';
+const LEAD_IN = 5000;
+const SHOWN = 30;
+const BUILT_IN = ['Background', 'Transition', 'Light shake', 'Firm shake', 'Push', 'Pull', 'Tapping',
+  'Downward press', 'Sleeve brush', 'Walking', 'Approach', 'Vegetation'];
+const DEFAULT_VALUES = { route: 'Through · 81 m', pos: 'P1', person: 'S1', work: '7', rest: '12', reps: '6' };
+const FIELDS = Object.keys(DEFAULT_VALUES);
+const $ = id => document.getElementById(id);
+
+let state = load();
+let plan = null;        // guided sequence in progress; never restored after a reload
+let pending = 0;
+let starting = false;
+let audio = null;
+let wakeLock = null;
+let editing = false;
+let showAll = false;
+let undoAction = null;
+let toastTimer = 0;
+
+function load() {
+  const fresh = { session: Date.now(), rows: [], active: null, activities: BUILT_IN.slice(), values: { ...DEFAULT_VALUES }, guide: false, unsaved: false };
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY));
+    if (s && Array.isArray(s.rows) && Array.isArray(s.activities)) {
+      return { ...fresh, ...s, values: { ...DEFAULT_VALUES, ...s.values } };
+    }
+  } catch (e) { console.error('Could not read saved data', e); }
+  return fresh;
+}
+
+function warn(text) { $('message').textContent = text; }
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); }
+  catch (e) { warn('Could not save on this device. Export your CSV now so nothing is lost.'); }
+}
+
+const pad = n => String(n).padStart(2, '0');
+// Minutes keep counting past 59, so 75 minutes reads 75:00.
+function mmss(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return pad(Math.floor(s / 60)) + ':' + pad(s % 60);
+}
+const iso = ms => new Date(ms).toISOString();
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// Closes the running interval and opens the next at the same instant, so labels have no gap.
+function change(label, t, status = 'complete') {
+  if (state.active) {
+    const a = state.active;
+    state.rows.push({ ...a, id: newId(), end: t, status: t < a.start ? 'clock_error' : status });
+    state.unsaved = true;
+  }
+  const v = state.values;
+  state.active = label
+    ? { label, start: t, route: v.route, pos: v.pos, person: v.person, source: plan ? 'cue' : 'tap', rep: plan ? plan.i : '' }
+    : null;
+  save(); render(); keepAwake();
+}
+
+function beep(hz) {
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.frequency.value = hz; g.gain.value = .25;
+  o.connect(g).connect(audio.destination);
+  o.start(); o.stop(audio.currentTime + .23);
+}
+
+function schedule(ms) {
+  plan.next = Date.now() + ms;
+  pending = setTimeout(step, ms);
+}
+
+function step() {
+  if (!plan) return;
+  const t = Date.now();
+  if (Math.abs(t - plan.next) > 500 || audio.state !== 'running') {
+    halt();
+    warn('The beeps were interrupted, so the sequence was cancelled. Check the last trial.');
+    return;
+  }
+  if (state.active && !plan.resting) {
+    plan.resting = true;
+    beep(410); schedule(plan.rest); change('Rest', t);
+  } else if (state.active && plan.i === plan.n) {
+    plan = null;
+    change(null, t);
+    toast('Guided trials finished.');
+  } else {
+    if (state.active) plan.i++;
+    plan.resting = false;
+    beep(920); schedule(plan.work); change(plan.label, t);
+  }
+}
+
+async function choose(label) {
+  if (plan || starting || (state.active && state.active.label === label)) return;
+  warn('');
+  if (!state.guide) { change(label, Date.now()); return; }
+  if (state.active) return;
+  if (['work', 'rest', 'reps'].some(i => !$(i).value || !$(i).checkValidity())) {
+    warn('Use whole seconds from 1 to 600, and 1 to 100 reps.'); return;
+  }
+  starting = true;
+  try {
+    audio = audio || new AudioContext();
+    await audio.resume();
+  } catch (e) {
+    warn('Sound is unavailable. Turn off guided trials to record by tapping.'); return;
+  } finally { starting = false; }
+  const v = state.values;
+  plan = { label, i: 1, n: +v.reps, work: v.work * 1000, rest: v.rest * 1000, resting: false };
+  schedule(LEAD_IN); render(); keepAwake();
+}
+
+function halt() {
+  clearTimeout(pending);
+  const wasGuided = !!plan;
+  plan = null;
+  change(null, Date.now(), wasGuided ? 'cancelled' : 'complete');
+}
+
+async function keepAwake() {
+  const needed = () => !!(state.active || plan);
+  try {
+    if (needed() && !wakeLock && document.visibilityState === 'visible' && navigator.wakeLock) {
+      const lock = await navigator.wakeLock.request('screen');
+      if (!needed() || wakeLock) { lock.release(); return; }
+      wakeLock = lock;
+      lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+    } else if (!needed() && wakeLock) {
+      await wakeLock.release();
+    }
+  } catch (e) { /* Optional: manual timing does not depend on the screen staying on. */ }
+}
+
+function tick() {
+  const t = Date.now();
+  $('utc').textContent = iso(t).slice(11, 19) + ' UTC';
+  // Guided trials count down to the next beep; manual recording counts up.
+  $('clock').textContent = plan ? mmss(Math.ceil((plan.next - t) / 1000) * 1000)
+    : mmss(state.active ? t - state.active.start : 0);
+}
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
+function render() {
+  const { active, values: v, rows } = state;
+  const busy = !!(active || plan);
+  $('timer').classList.toggle('recording', busy);
+  $('current').textContent = plan && !active ? `Get ready: ${plan.label}` : active ? active.label : 'Choose an activity to start';
+  $('detail').textContent = plan ? `Trial ${plan.i} of ${plan.n}, time to next beep` : active ? `${active.pos}, ${active.person}` : '';
+  $('stop').disabled = !busy;
+  tick();
+
+  for (const f of FIELDS) {
+    if ($(f).value !== v[f]) $(f).value = v[f];
+    $(f).disabled = busy;
+  }
+  $('guide').checked = state.guide;
+  $('guide').disabled = busy;
+  $('guide-settings').hidden = !state.guide;
+
+  $('edit').textContent = editing ? 'Done' : 'Delete activities';
+  $('edit').setAttribute('aria-pressed', editing);
+  $('edit').disabled = !!plan;
+  $('restore').hidden = !editing || BUILT_IN.every(a => state.activities.includes(a));
+  $('hint').textContent = editing ? 'Tap an activity to delete it. Its recordings are kept.'
+    : state.guide ? 'Tap one to start a guided sequence. Numbers show completed reps for this setup.'
+    : 'Tap to start or switch. Numbers show completed reps for this setup.';
+
+  const reps = {};
+  for (const r of rows) {
+    if (r.status === 'complete' && r.pos === v.pos && r.route === v.route && r.person === v.person) reps[r.label] = (reps[r.label] || 0) + 1;
+  }
+  $('activities').replaceChildren(...state.activities.map(name => {
+    const isActive = plan ? plan.label === name : !!active && active.label === name;
+    const b = el('button', 'activity' + (editing ? ' removing' : ''));
+    b.type = 'button';
+    b.append(el('span', '', name), el('span', '', editing ? (isActive ? 'In use' : '×') : String(reps[name] || 0)));
+    if (editing) {
+      b.disabled = isActive;
+      b.setAttribute('aria-label', `Delete ${name}`);
+      b.onclick = () => removeActivity(name);
+    } else {
+      b.setAttribute('aria-pressed', isActive);
+      b.disabled = !!plan;
+      b.onclick = () => choose(name);
+    }
+    return b;
+  }));
+
+  const n = rows.length;
+  $('count').textContent = n ? `(${n})` : '';
+  $('session').textContent = `Session started ${iso(state.session).slice(0, 16).replace('T', ' ')} UTC`;
+  $('empty').hidden = n > 0;
+  $('export').disabled = !n || !!plan;
+  $('fresh').disabled = !n || busy;
+  const list = rows.slice().reverse();
+  $('more').hidden = n <= SHOWN;
+  $('more').textContent = showAll ? 'Show fewer' : `Show all ${n}`;
+  $('records').replaceChildren(...(showAll ? list : list.slice(0, SHOWN)).map(r => {
+    const li = el('li'), info = el('div');
+    info.append(el('div', 'r-name', r.label + (r.rep ? ` (rep ${r.rep})` : '')),
+      el('div', 'r-info', `${iso(r.start).slice(11, 19)} UTC, ${r.pos}, ${r.person}`));
+    if (r.status !== 'complete') {
+      info.append(el('div', 'r-bad', { cancelled: 'Cancelled', interrupted: 'Interrupted, end time unknown', clock_error: 'Phone clock changed' }[r.status]));
+    }
+    const x = el('button', 'x', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', `Delete ${r.label} recording`);
+    x.onclick = () => removeRow(r);
+    li.append(info, el('div', 'r-dur', r.end == null ? '--:--' : mmss(r.end - r.start)), x);
+    return li;
+  }));
+}
+
+function toast(text, undo) {
+  clearTimeout(toastTimer);
+  undoAction = undo || null;
+  $('toast-text').textContent = text;
+  $('undo').hidden = !undo;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => { $('toast').hidden = true; undoAction = null; }, 6000);
+}
+
+function removeActivity(name) {
+  const i = state.activities.indexOf(name);
+  if (i < 0) return;
+  state.activities.splice(i, 1);
+  save(); render();
+  toast(`Deleted ${name}.`, () => {
+    if (!state.activities.includes(name)) state.activities.splice(i, 0, name);
+  });
+}
+
+function removeRow(r) {
+  state.rows = state.rows.filter(x => x.id !== r.id);
+  state.unsaved = true;
+  save(); render();
+  toast('Recording deleted.', () => {
+    state.rows.push(r);
+    state.rows.sort((a, b) => a.start - b.start);
+  });
+}
+
+function csvCell(x) {
+  let s = String(x ?? '');
+  // Stops a spreadsheet from running typed text as a formula.
+  if (typeof x === 'string' && /^\s*[=+@-]/.test(s)) s = "'" + s;
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function buildCsv() {
+  const head = 'session,route,position,person,activity,source,rep,start_utc,end_utc,start_unix_ms,end_unix_ms,duration_s,status';
+  return [head, ...state.rows.map(r => [
+    state.session, r.route, r.pos, r.person, r.label, r.source, r.rep,
+    iso(r.start), r.end == null ? '' : iso(r.end), r.start, r.end,
+    r.end == null ? '' : Number(((r.end - r.start) / 1000).toFixed(3)), r.status
+  ].map(csvCell).join(','))].join('\r\n') + '\r\n';
+}
+
+async function exportCsv() {
+  const name = `FenceLog_${iso(state.session).slice(0, 19).replace(/:/g, '-')}_${state.rows.length}.csv`;
+  // The BOM makes Excel read non-English names correctly.
+  const file = new File(['\ufeff' + buildCsv()], name, { type: 'text/csv' });
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); state.unsaved = false; save(); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  const a = el('a');
+  a.href = url; a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  state.unsaved = false; save();
+  toast(state.active ? 'Exported. The running activity is not included until you stop it.' : 'CSV exported.');
+}
+
+$('stop').onclick = halt;
+$('export').onclick = exportCsv;
+$('more').onclick = () => { showAll = !showAll; render(); };
+$('edit').onclick = () => { editing = !editing; render(); };
+$('restore').onclick = () => {
+  state.activities.push(...BUILT_IN.filter(a => !state.activities.includes(a)));
+  save(); render();
+};
+$('fresh').onclick = () => {
+  const text = state.unsaved ? 'Some recordings have not been exported. Start a new session and clear them anyway?'
+    : 'Start a new session? This clears the current recordings.';
+  if (!confirm(text)) return;
+  const { session, rows, unsaved } = state;
+  Object.assign(state, { session: Date.now(), rows: [], unsaved: false });
+  warn(''); save(); render();
+  toast('New session started.', () => {
+    Object.assign(state, { session, rows: rows.concat(state.rows), unsaved: unsaved || state.rows.length > 0 });
+  });
+};
+$('undo').onclick = () => {
+  if (undoAction) { undoAction(); save(); render(); }
+  undoAction = null;
+  $('toast').hidden = true;
+};
+$('add').onsubmit = e => {
+  e.preventDefault();
+  const name = $('new-name').value.trim().replace(/\s+/g, ' ');
+  warn('');
+  if (!name) { warn('Type an activity name first.'); return; }
+  if (state.activities.some(a => a.toLowerCase() === name.toLowerCase())) { warn(`${name} is already in your list.`); return; }
+  state.activities.push(name);
+  $('new-name').value = '';
+  save(); render();
+};
+for (const f of FIELDS) $(f).oninput = () => { state.values[f] = $(f).value; save(); render(); };
+$('guide').onchange = () => { state.guide = $('guide').checked; save(); render(); };
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && plan) {
+    halt();
+    warn('The guided sequence was cancelled because you left the page.');
+  }
+  tick(); keepAwake();
+});
+window.addEventListener('storage', e => { if (e.key === KEY && !plan) { state = load(); render(); keepAwake(); } });
+
+// A tapped activity keeps running through a reload. A guided one cannot, because its beeps stopped.
+if (state.active && state.active.source === 'cue') {
+  state.rows.push({ ...state.active, id: newId(), end: null, status: 'interrupted' });
+  state.active = null;
+  state.unsaved = true;
+  save();
+  warn('A guided sequence was interrupted. The end time of its last interval is unknown.');
+}
+
+setInterval(tick, 100);
+render();
+keepAwake();
+
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('Offline mode unavailable', e));
+</script>
+</body>
+</html>
