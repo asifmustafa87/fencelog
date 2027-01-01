@@ -101,6 +101,12 @@
   .r-dur { font-variant-numeric: tabular-nums; font-size: 1.1rem; }
   .x { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); font-size: 1.5rem; line-height: 1; }
 
+  .danger { color: var(--danger); }
+  #past-section { margin-top: 20px; }
+  #past { list-style: none; margin: 8px 0 0; padding: 0; }
+  #past li { padding: 10px 0 4px; border-top: 1px solid var(--line); }
+  .p-actions { display: flex; gap: 4px; margin-left: -8px; }
+
   #toast {
     position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 3;
     max-width: 588px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -165,6 +171,12 @@
   <p class="hint" id="empty">Nothing recorded yet. Stopped activities appear here.</p>
   <ul id="records"></ul>
   <button class="text-btn" id="more" type="button" hidden></button>
+
+  <section id="past-section" hidden>
+    <div class="head"><h2>Past sessions <span id="past-count"></span></h2></div>
+    <p class="hint">Saved on this phone only. Open one to see its recordings or add to it.</p>
+    <ul id="past"></ul>
+  </section>
 </main>
 
 <div id="toast" role="status" hidden>
@@ -196,7 +208,7 @@ let undoAction = null;
 let toastTimer = 0;
 
 function load() {
-  const fresh = { session: Date.now(), rows: [], active: null, activities: BUILT_IN.slice(), values: { ...DEFAULT_VALUES }, guide: false, unsaved: false };
+  const fresh = { session: Date.now(), rows: [], past: [], active: null, activities: BUILT_IN.slice(), values: { ...DEFAULT_VALUES }, guide: false, unsaved: false };
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
     if (s && Array.isArray(s.rows) && Array.isArray(s.activities)) {
@@ -410,6 +422,7 @@ function render() {
     li.append(info, el('div', 'r-dur', r.end == null ? '--:--' : mmss(r.end - r.start)), x);
     return li;
   }));
+  renderPast(busy);
 }
 
 function toast(text, undo) {
@@ -441,6 +454,55 @@ function removeRow(r) {
   });
 }
 
+function keepCurrent() {
+  if (state.rows.length) state.past.push({ session: state.session, rows: state.rows, unsaved: state.unsaved });
+}
+
+// Swaps the chosen session in and keeps the current one in the list, so neither is lost.
+function openPast(session) {
+  const p = state.past.find(x => x.session === session);
+  if (!p) return;
+  state.past = state.past.filter(x => x !== p);
+  keepCurrent();
+  Object.assign(state, { session: p.session, rows: p.rows, unsaved: p.unsaved });
+  showAll = false;
+}
+
+function deletePast(p) {
+  const text = (p.unsaved ? 'This session has recordings that were not exported. ' : '') +
+    `Delete this session and its ${recordings(p.rows.length)}?`;
+  if (!confirm(text)) return;
+  state.past = state.past.filter(x => x.session !== p.session);
+  save(); render();
+  toast('Session deleted.', () => { state.past.push(p); });
+}
+
+const recordings = n => `${n} recording${n === 1 ? '' : 's'}`;
+
+function renderPast(busy) {
+  $('past-section').hidden = !state.past.length;
+  $('past-count').textContent = `(${state.past.length})`;
+  $('past').replaceChildren(...state.past.slice().sort((a, b) => b.session - a.session).map(p => {
+    const when = kiel(p.session).slice(0, 16);
+    const li = el('li'), actions = el('div', 'p-actions');
+    const button = (text, cls, run, off) => {
+      const b = el('button', 'text-btn' + cls, text);
+      b.type = 'button';
+      b.disabled = off;
+      b.setAttribute('aria-label', `${text} session ${when}`);
+      b.onclick = run;
+      actions.append(b);
+    };
+    button('Open', '', () => { openPast(p.session); warn(''); save(); render(); toast('Session opened.'); scrollTo(0, 0); }, busy);
+    button('Export CSV', '', () => exportCsv(p), !!plan);
+    button('Delete', ' danger', () => deletePast(p), !!plan);
+    li.append(el('div', 'r-name', when), el('div', 'r-info', `${recordings(p.rows.length)}, ${[...new Set(p.rows.map(r => r.pos))].sort().join(', ')}`));
+    if (p.unsaved) li.append(el('div', 'r-bad', 'Not exported yet'));
+    li.append(actions);
+    return li;
+  }));
+}
+
 function csvCell(x) {
   let s = String(x ?? '');
   // Stops a spreadsheet from running typed text as a formula.
@@ -448,22 +510,22 @@ function csvCell(x) {
   return '"' + s.replace(/"/g, '""') + '"';
 }
 
-function buildCsv() {
+function buildCsv(s = state) {
   const head = 'session,route,position,person,activity,source,rep,start_utc,end_utc,start_unix_ms,end_unix_ms,duration_s,status,start_kiel,end_kiel';
-  return [head, ...state.rows.map(r => [
-    state.session, r.route, r.pos, r.person, r.label, r.source, r.rep,
+  return [head, ...s.rows.map(r => [
+    s.session, r.route, r.pos, r.person, r.label, r.source, r.rep,
     iso(r.start), r.end == null ? '' : iso(r.end), r.start, r.end,
     r.end == null ? '' : Number(((r.end - r.start) / 1000).toFixed(3)), r.status,
     kiel(r.start), r.end == null ? '' : kiel(r.end)
   ].map(csvCell).join(','))].join('\r\n') + '\r\n';
 }
 
-async function exportCsv() {
-  const name = `FenceLog_${kiel(state.session).slice(0, 19).replace(' ', '_').replace(/:/g, '-')}_${state.rows.length}.csv`;
+async function exportCsv(s = state) {
+  const name = `FenceLog_${kiel(s.session).slice(0, 19).replace(' ', '_').replace(/:/g, '-')}_${s.rows.length}.csv`;
   // The BOM makes Excel read non-English names correctly.
-  const file = new File(['\ufeff' + buildCsv()], name, { type: 'text/csv' });
+  const file = new File(['\ufeff' + buildCsv(s)], name, { type: 'text/csv' });
   if (/iPhone|iPad|iPod/.test(navigator.userAgent) && navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file] }); state.unsaved = false; save(); return; }
+    try { await navigator.share({ files: [file] }); s.unsaved = false; save(); render(); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
   const url = URL.createObjectURL(file);
@@ -471,12 +533,12 @@ async function exportCsv() {
   a.href = url; a.download = name;
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  state.unsaved = false; save();
-  toast(state.active ? 'Exported. The running activity is not included until you stop it.' : 'CSV exported.');
+  s.unsaved = false; save(); render();
+  toast(s === state && state.active ? 'Exported. The running activity is not included until you stop it.' : 'CSV exported.');
 }
 
 $('stop').onclick = halt;
-$('export').onclick = exportCsv;
+$('export').onclick = () => exportCsv();
 $('more').onclick = () => { showAll = !showAll; render(); };
 $('edit').onclick = () => { editing = !editing; render(); };
 $('restore').onclick = () => {
@@ -484,15 +546,12 @@ $('restore').onclick = () => {
   save(); render();
 };
 $('fresh').onclick = () => {
-  const text = state.unsaved ? 'Some recordings have not been exported. Start a new session and clear them anyway?'
-    : 'Start a new session? This clears the current recordings.';
-  if (!confirm(text)) return;
-  const { session, rows, unsaved } = state;
+  const old = state.session;
+  keepCurrent();
   Object.assign(state, { session: Date.now(), rows: [], unsaved: false });
+  showAll = false;
   warn(''); save(); render();
-  toast('New session started.', () => {
-    Object.assign(state, { session, rows: rows.concat(state.rows), unsaved: unsaved || state.rows.length > 0 });
-  });
+  toast('Session saved under Past sessions.', () => openPast(old));
 };
 $('undo').onclick = () => {
   if (undoAction) { undoAction(); save(); render(); }
