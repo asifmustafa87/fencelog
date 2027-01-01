@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>FenceLog</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="description" content="Record labeled fence-test activities and export them as CSV.">
 <meta name="theme-color" content="#16302b">
 <link rel="manifest" href="manifest.webmanifest">
@@ -102,7 +103,13 @@
   .x { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); font-size: 1.5rem; line-height: 1; }
 
   .danger { color: var(--danger); }
-  #past-section { margin-top: 20px; }
+  #past-section, #backup-section { margin-top: 20px; }
+  #backup { width: 100%; margin: 8px 0; }
+  #backup-status.bad { color: var(--danger); font-weight: 600; }
+  summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  #gh-form { display: block; padding-bottom: 10px; }
+  #gh-form label { display: block; margin-bottom: 10px; }
+  #gh-form .hint { margin-bottom: 10px; }
   #past { list-style: none; margin: 8px 0 0; padding: 0; }
   #past li { padding: 10px 0 4px; border-top: 1px solid var(--line); }
   .p-actions { display: flex; gap: 4px; margin-left: -8px; }
@@ -172,9 +179,25 @@
   <ul id="records"></ul>
   <button class="text-btn" id="more" type="button" hidden></button>
 
+  <section id="backup-section">
+    <div class="head"><h2>GitHub backup</h2></div>
+    <p class="hint" id="backup-status" role="status"></p>
+    <button class="btn primary" id="backup" type="button">Back up to GitHub</button>
+    <details id="gh-settings">
+      <summary>Backup settings</summary>
+      <form id="gh-form">
+        <label>Private repository<input id="gh-repo" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="username/fencelog-data"></label>
+        <label>Access key<input id="gh-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <p class="hint">Use a fine-grained key that can only reach this repository. It is stored on this phone and sent only to GitHub.</p>
+        <button class="btn" id="gh-connect" type="submit">Connect</button>
+        <button class="text-btn danger" id="gh-remove" type="button">Remove key</button>
+      </form>
+    </details>
+  </section>
+
   <section id="past-section" hidden>
     <div class="head"><h2>Past sessions <span id="past-count"></span></h2></div>
-    <p class="hint">Saved on this phone only. Open one to see its recordings or add to it.</p>
+    <p class="hint">Saved on this phone. Open one to see its recordings or add to it.</p>
     <ul id="past"></ul>
   </section>
 </main>
@@ -197,6 +220,10 @@ const FIELDS = Object.keys(DEFAULT_VALUES);
 const $ = id => document.getElementById(id);
 
 let state = load();
+const GH_KEY = 'fencelog-github';
+let gh = loadGitHub();  // kept apart from the recordings, so the key never ends up in an export
+let backingUp = false;
+let backupNote = null;
 let plan = null;        // guided sequence in progress; never restored after a reload
 let pending = 0;
 let starting = false;
@@ -223,9 +250,15 @@ function load() {
   return fresh;
 }
 
+function loadGitHub() {
+  try { const g = JSON.parse(localStorage.getItem(GH_KEY)); return g && g.repo && g.key ? g : null; }
+  catch (e) { return null; }
+}
+
 function warn(text) { $('message').textContent = text; }
 
 function save() {
+  if (!backingUp) backupNote = null;
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { warn('Could not save on this device. Export your CSV now so nothing is lost.'); }
 }
@@ -254,7 +287,7 @@ function change(label, t, status = 'complete') {
   if (state.active) {
     const a = state.active;
     state.rows.push({ ...a, id: newId(), end: t, status: t < a.start ? 'clock_error' : status });
-    state.unsaved = true;
+    state.unsaved = state.unbacked = true;
   }
   const v = state.values;
   state.active = label
@@ -423,6 +456,7 @@ function render() {
     return li;
   }));
   renderPast(busy);
+  renderBackup();
 }
 
 function toast(text, undo) {
@@ -446,7 +480,7 @@ function removeActivity(name) {
 
 function removeRow(r) {
   state.rows = state.rows.filter(x => x.id !== r.id);
-  state.unsaved = true;
+  state.unsaved = state.unbacked = true;
   save(); render();
   toast('Recording deleted.', () => {
     state.rows.push(r);
@@ -455,7 +489,7 @@ function removeRow(r) {
 }
 
 function keepCurrent() {
-  if (state.rows.length) state.past.push({ session: state.session, rows: state.rows, unsaved: state.unsaved });
+  if (state.rows.length) state.past.push({ session: state.session, rows: state.rows, unsaved: state.unsaved, unbacked: state.unbacked });
 }
 
 // Swaps the chosen session in and keeps the current one in the list, so neither is lost.
@@ -464,12 +498,12 @@ function openPast(session) {
   if (!p) return;
   state.past = state.past.filter(x => x !== p);
   keepCurrent();
-  Object.assign(state, { session: p.session, rows: p.rows, unsaved: p.unsaved });
+  Object.assign(state, { session: p.session, rows: p.rows, unsaved: p.unsaved, unbacked: p.unbacked });
   showAll = false;
 }
 
 function deletePast(p) {
-  const text = (p.unsaved ? 'This session has recordings that were not exported. ' : '') +
+  const text = (p.unsaved && needsBackup(p) ? 'This session has recordings that were not exported or backed up. ' : '') +
     `Delete this session and its ${recordings(p.rows.length)}?`;
   if (!confirm(text)) return;
   state.past = state.past.filter(x => x.session !== p.session);
@@ -498,6 +532,7 @@ function renderPast(busy) {
     button('Delete', ' danger', () => deletePast(p), !!plan);
     li.append(el('div', 'r-name', when), el('div', 'r-info', `${recordings(p.rows.length)}, ${[...new Set(p.rows.map(r => r.pos))].sort().join(', ')}`));
     if (p.unsaved) li.append(el('div', 'r-bad', 'Not exported yet'));
+    if (gh && needsBackup(p)) li.append(el('div', 'r-bad', 'Not backed up yet'));
     li.append(actions);
     return li;
   }));
@@ -519,6 +554,127 @@ function buildCsv(s = state) {
     r.end == null ? '' : ((r.end - r.start) / 1000).toFixed(3),
     r.label, r.route, r.pos, r.person, r.source, r.rep, r.status
   ].map(csvCell).join(','))].join('\r\n') + '\r\n';
+}
+
+// Sessions from before backups existed have no flag, so they count as not backed up.
+const needsBackup = s => s.rows.length > 0 && s.unbacked !== false;
+const findSession = id => state.session === id ? state : state.past.find(x => x.session === id);
+
+function renderBackup() {
+  const waiting = [state, ...state.past].filter(needsBackup).length;
+  const note = backupNote || {
+    text: !gh ? 'Not connected. Open Backup settings to set it up.'
+      : waiting ? `${waiting} session${waiting === 1 ? '' : 's'} not backed up yet.`
+      : 'Everything recorded is backed up.'
+  };
+  $('backup-status').textContent = note.text;
+  $('backup-status').classList.toggle('bad', !!note.bad);
+  $('backup').hidden = !gh;
+  $('backup').disabled = backingUp || !!plan || !waiting;
+  $('gh-connect').disabled = $('gh-remove').disabled = backingUp;
+  $('gh-remove').hidden = !gh;
+}
+
+function backupSays(text, bad) { backupNote = text ? { text, bad } : null; renderBackup(); }
+
+async function github(g, path, options = {}) {
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${g.repo}${path}`, {
+      ...options, cache: 'no-store', signal: AbortSignal.timeout(30000),
+      headers: { Authorization: `Bearer ${g.key}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+    });
+  } catch (e) { throw new Error('Could not reach GitHub. Check your internet and try again.'); }
+  if (res.ok) return res.json();
+  if (res.status === 404 && options.missingOk) return null;
+  throw new Error({
+    401: 'GitHub did not accept the access key. It may be wrong or expired.',
+    403: 'GitHub refused. The key needs Contents set to Read and write.',
+    404: 'Repository not found. Check its name and that the key can reach it.',
+    409: 'The backup changed on GitHub at the same moment. Try again.'
+  }[res.status] || `GitHub returned error ${res.status}. Try again later.`);
+}
+
+async function checkRepo(g) {
+  const repo = await github(g, '');
+  if (repo.private !== true) throw new Error('That repository is public. Backups only go to a private one.');
+}
+
+// The fingerprint GitHub gives a file, used to skip uploads that would change nothing.
+async function blobSha(bytes) {
+  const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+  const all = new Uint8Array(head.length + bytes.length);
+  all.set(head); all.set(bytes, head.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-1', all))].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function toBase64(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 8192) out += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(out);
+}
+
+async function uploadSession(g, id) {
+  const csv = '\ufeff' + buildCsv(findSession(id));
+  const bytes = new TextEncoder().encode(csv);
+  const name = `FenceLog_${kiel(id).slice(0, 19).replace(' ', '_').replace(/:/g, '-')}.csv`;
+  const path = `/contents/sessions/${name}`;
+  const old = await github(g, path, { missingOk: true });
+  if (!old || old.sha !== await blobSha(bytes)) {
+    const body = { message: `${old ? 'Update' : 'Add'} ${name}`, content: toBase64(bytes) };
+    if (old) body.sha = old.sha;
+    await github(g, path, { method: 'PUT', body: JSON.stringify(body) });
+  }
+  // Recordings made while this was uploading still need the next backup.
+  const now = findSession(id);
+  if (now && '\ufeff' + buildCsv(now) === csv) { now.unbacked = false; save(); }
+}
+
+async function backUp() {
+  if (!gh || backingUp || plan) return;
+  const g = gh, ids = [state, ...state.past].filter(needsBackup).map(s => s.session);
+  backingUp = true;
+  let done = 0;
+  try {
+    backupSays('Connecting to GitHub...');
+    await checkRepo(g);
+    for (const id of ids) {
+      backupSays(`Backing up ${done + 1} of ${ids.length}...`);
+      if (findSession(id)) await uploadSession(g, id);
+      done++;
+    }
+    backupNote = null;
+    toast(`Backed up ${done} session${done === 1 ? '' : 's'} to GitHub.`);
+  } catch (e) {
+    backupNote = { text: (done ? `${done} of ${ids.length} sessions backed up. ` : '') + e.message, bad: true };
+  } finally {
+    backingUp = false;
+    render();
+  }
+}
+
+async function connectGitHub(e) {
+  e.preventDefault();
+  if (backingUp) return;
+  const repo = $('gh-repo').value.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\/$/, '').replace(/\.git$/, '');
+  const key = $('gh-key').value.trim() || (gh ? gh.key : '');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { backupSays('Enter the repository as username/fencelog-data.', true); return; }
+  if (!/^[\x21-\x7e]+$/.test(key)) { backupSays('Paste the access key from GitHub.', true); return; }
+  const g = { repo, key };
+  backingUp = true;
+  try {
+    backupSays('Checking with GitHub...');
+    await checkRepo(g);
+    localStorage.setItem(GH_KEY, JSON.stringify(g));
+    if (!gh || gh.repo !== repo) for (const s of [state, ...state.past]) s.unbacked = true;
+    gh = g;
+    save();
+    backupNote = null;
+    $('gh-key').value = '';
+    $('gh-settings').open = false;
+    toast('Connected to GitHub.');
+  } catch (err) { backupNote = { text: err.message, bad: true }; }
+  finally { backingUp = false; render(); }
 }
 
 async function exportCsv(s = state) {
@@ -549,11 +705,22 @@ $('restore').onclick = () => {
 $('fresh').onclick = () => {
   const old = state.session;
   keepCurrent();
-  Object.assign(state, { session: Date.now(), rows: [], unsaved: false });
+  Object.assign(state, { session: Date.now(), rows: [], unsaved: false, unbacked: false });
   showAll = false;
   warn(''); save(); render();
   toast('Session saved under Past sessions.', () => openPast(old));
 };
+$('backup').onclick = backUp;
+$('gh-form').onsubmit = connectGitHub;
+$('gh-remove').onclick = () => {
+  localStorage.removeItem(GH_KEY);
+  gh = null;
+  $('gh-key').value = '';
+  backupNote = null;
+  render();
+  toast('Key removed from this phone.');
+};
+$('gh-repo').value = gh ? gh.repo : location.hostname.endsWith('.github.io') ? `${location.hostname.split('.')[0]}/fencelog-data` : '';
 $('undo').onclick = () => {
   if (undoAction) { undoAction(); save(); render(); }
   undoAction = null;
@@ -585,7 +752,7 @@ window.addEventListener('storage', e => { if (e.key === KEY && !plan) { state = 
 if (state.active && state.active.source === 'cue') {
   state.rows.push({ ...state.active, id: newId(), end: null, status: 'interrupted' });
   state.active = null;
-  state.unsaved = true;
+  state.unsaved = state.unbacked = true;
   save();
   warn('A guided sequence was interrupted. The end time of its last interval is unknown.');
 }
